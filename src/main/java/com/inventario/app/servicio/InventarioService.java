@@ -90,7 +90,8 @@ public class InventarioService {
                 producto.getCantidadDisponible(),
                 producto.getCantidadDisponible(),
                 SesionUsuario.getUsernameActual(),
-                String.format("Edición de ficha (Precio: $%.2f, Cat: %s)", producto.getPrecio(), producto.getCategoria())
+                String.format(Locale.US, "Edición de ficha (Precio: $%.2f, Mín: %d, Cat: %s)",
+                        producto.getPrecio(), producto.getStockMinimo(), producto.getCategoria())
         ));
     }
 
@@ -98,7 +99,6 @@ public class InventarioService {
         if (codigo == null || codigo.trim().isEmpty()) {
             throw new DatoInvalidoException("Debe indicar un código de producto a eliminar.");
         }
-        // Obtenemos los datos antes de borrarlo para dejar constancia exacta en el Kardex
         Producto existente = buscarPorCodigo(codigo);
         productoDao.eliminar(existente.getCodigo());
 
@@ -217,6 +217,20 @@ public class InventarioService {
         return resultado;
     }
 
+    public List<Producto> obtenerProductosStockBajoPersonalizado() {
+        List<Producto> resultado = new ArrayList<>();
+        for (Producto p : listarProductos()) {
+            if (p.isStockBajo()) {
+                resultado.add(p);
+            }
+        }
+        return resultado;
+    }
+
+    public long contarProductosStockBajoPersonalizado() {
+        return obtenerProductosStockBajoPersonalizado().size();
+    }
+
     public double calcularValorTotalInventario() {
         double total = 0.0;
         for (Producto p : listarProductos()) {
@@ -238,6 +252,10 @@ public class InventarioService {
             throw new DatoInvalidoException("Debe ingresar al menos un valor de búsqueda.");
         }
         return productoDao.buscarPorCodigoSimilitud(texto.trim());
+    }
+
+    public List<Movimiento> listarMovimientos() {
+        return movimientoDAO.listarTodos();
     }
 
     // ==========================================
@@ -287,11 +305,11 @@ public class InventarioService {
         try (BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(new FileOutputStream(archivoDestino), StandardCharsets.UTF_8))) {
             writer.write('\ufeff');
-            writer.write("Codigo;Nombre;Descripcion;Categoria;Precio;Existencias");
+            writer.write("Codigo;Nombre;Descripcion;Categoria;Precio;Existencias;StockMinimo");
             writer.newLine();
-            writer.write("PROD-001;Teclado Mecánico RGB;Teclado retroiluminado español;Electrónica;45.50;15");
+            writer.write("PROD-001;Teclado Mecánico RGB;Teclado retroiluminado español;Electrónica;45.50;15;5");
             writer.newLine();
-            writer.write("PROD-002;Resma Papel Carta;Paquete de 500 hojas bond;Oficina;5.25;40");
+            writer.write("PROD-002;Resma Papel Carta;Paquete de 500 hojas bond;Oficina;5.25;40;10");
             writer.newLine();
         }
     }
@@ -301,17 +319,18 @@ public class InventarioService {
         try (BufferedWriter writer = new BufferedWriter(
                 new OutputStreamWriter(new FileOutputStream(archivoDestino), StandardCharsets.UTF_8))) {
             writer.write('\ufeff');
-            writer.write("Codigo;Nombre;Descripcion;Categoria;Precio;Existencias;ValorTotal");
+            writer.write("Codigo;Nombre;Descripcion;Categoria;Precio;Existencias;StockMinimo;ValorTotal");
             writer.newLine();
 
             for (Producto p : productos) {
-                String linea = String.format(Locale.US, "%s;%s;%s;%s;%.2f;%d;%.2f",
+                String linea = String.format(Locale.US, "%s;%s;%s;%s;%.2f;%d;%d;%.2f",
                         limpiarCampoCSV(p.getCodigo()),
                         limpiarCampoCSV(p.getNombre()),
                         limpiarCampoCSV(p.getDescripcion()),
                         limpiarCampoCSV(p.getCategoria()),
                         p.getPrecio(),
                         p.getCantidadDisponible(),
+                        p.getStockMinimo(),
                         p.calcularValorTotal());
                 writer.write(linea);
                 writer.newLine();
@@ -361,7 +380,7 @@ public class InventarioService {
 
                 if (partes.length < 6) {
                     resultado.omitidos++;
-                    resultado.detallesErrores.add("Fila " + numeroLinea + ": Faltan columnas (se esperan 6: Codigo, Nombre, Descripcion, Categoria, Precio, Existencias).");
+                    resultado.detallesErrores.add("Fila " + numeroLinea + ": Faltan columnas (se esperan al menos 6: Codigo, Nombre, Descripcion, Categoria, Precio, Existencias).");
                     continue;
                 }
 
@@ -372,14 +391,19 @@ public class InventarioService {
                     String categoria = normalizarCategoria(partes[3].trim());
                     double precio = Double.parseDouble(partes[4].trim().replace(",", "."));
                     int stock = Integer.parseInt(partes[5].trim());
+                    int stockMinimo = Producto.STOCK_MINIMO_POR_DEFECTO;
 
-                    Producto nuevo = new Producto(codigo, nombre, descripcion, categoria, precio, stock);
+                    if (partes.length >= 7 && !partes[6].trim().isEmpty()) {
+                        stockMinimo = Integer.parseInt(partes[6].trim());
+                    }
+
+                    Producto nuevo = new Producto(codigo, nombre, descripcion, categoria, precio, stock, stockMinimo);
                     registrarProducto(nuevo);
                     resultado.importados++;
 
                 } catch (NumberFormatException e) {
                     resultado.omitidos++;
-                    resultado.detallesErrores.add("Fila " + numeroLinea + ": Precio o existencias con formato numérico inválido.");
+                    resultado.detallesErrores.add("Fila " + numeroLinea + ": Precio, existencias o stock mínimo con formato numérico inválido.");
                 } catch (CodigoDuplicadoException | DatoInvalidoException | IllegalArgumentException e) {
                     resultado.omitidos++;
                     resultado.detallesErrores.add("Fila " + numeroLinea + " (" + partes[0].trim() + "): " + e.getMessage());

@@ -17,11 +17,10 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * @author DELL
  * Capa de Acceso a Datos (DAO) para la colección 'productos' en MongoDB.
- * Implementa las operaciones CRUD y consultas específicas requeridas.
+ * Implementa las operaciones CRUD y consultas específicas para v2.5.0
+ * manteniendo compatibilidad con documentos creados en v2.0.0.
  */
-
 public class ProductoDao {
 
     private MongoCollection<Document> getColeccion() {
@@ -40,7 +39,8 @@ public class ProductoDao {
                 .append("descripcion", producto.getDescripcion())
                 .append("categoria", producto.getCategoria())
                 .append("precio", producto.getPrecio())
-                .append("cantidadDisponible", producto.getCantidadDisponible());
+                .append("cantidadDisponible", producto.getCantidadDisponible())
+                .append("stockMinimo", producto.getStockMinimo());
 
         getColeccion().insertOne(doc);
     }
@@ -70,13 +70,14 @@ public class ProductoDao {
     // Proceso 1.4: Modificar datos de un producto
     public void actualizar(Producto producto) throws ProductoNoEncontradoException {
         Bson filtro = Filters.eq("codigo", producto.getCodigo());
-        
+
         Bson actualizacion = Updates.combine(
                 Updates.set("nombre", producto.getNombre()),
                 Updates.set("descripcion", producto.getDescripcion()),
                 Updates.set("categoria", producto.getCategoria()),
                 Updates.set("precio", producto.getPrecio()),
-                Updates.set("cantidadDisponible", producto.getCantidadDisponible())
+                Updates.set("cantidadDisponible", producto.getCantidadDisponible()),
+                Updates.set("stockMinimo", producto.getStockMinimo())
         );
 
         long modificados = getColeccion().updateOne(filtro, actualizacion).getModifiedCount();
@@ -110,7 +111,7 @@ public class ProductoDao {
     public List<Producto> buscarPorCategoria(String categoria) {
         List<Producto> lista = new ArrayList<>();
         Bson filtro = Filters.eq("categoria", categoria);
-        
+
         for (Document doc : getColeccion().find(filtro)) {
             Producto p = documentAProducto(doc);
             if (p != null) {
@@ -120,27 +121,34 @@ public class ProductoDao {
         return lista;
     }
 
-    // Conversor auxiliar: BSON Document -> Entidad Producto
+    // Conversor auxiliar: BSON Document -> Entidad Producto (compatible con v2.0.0)
     private Producto documentAProducto(Document doc) {
         try {
+            Integer stockMinimoDoc = doc.getInteger("stockMinimo");
+            int stockMinimo = (stockMinimoDoc != null && stockMinimoDoc >= 0)
+                    ? stockMinimoDoc
+                    : Producto.STOCK_MINIMO_POR_DEFECTO;
+
             return new Producto(
                     doc.getString("codigo"),
                     doc.getString("nombre"),
                     doc.getString("descripcion"),
                     doc.getString("categoria"),
                     doc.getDouble("precio"),
-                    doc.getInteger("cantidadDisponible")
+                    doc.getInteger("cantidadDisponible"),
+                    stockMinimo
             );
         } catch (DatoInvalidoException e) {
             System.err.println("Documento corrupto en MongoDB (" + doc.getString("codigo") + "): " + e.getMessage());
             return null;
         }
     }
-    // Consulta optimizada: MongoDB filtra y devuelve solo lo necesario
+
+    // Consulta con umbral fijo (mantiene compatibilidad si se invoca directamente)
     public List<Producto> obtenerBajosStock(int limiteMinimo, int maxResultados) {
         List<Producto> lista = new ArrayList<>();
         Bson filtro = Filters.lte("cantidadDisponible", limiteMinimo);
-        
+
         for (Document doc : getColeccion().find(filtro).limit(maxResultados)) {
             Producto p = documentAProducto(doc);
             if (p != null) {
@@ -150,12 +158,37 @@ public class ProductoDao {
         return lista;
     }
 
-    // Cuenta total rápida en MongoDB sin descargar datos
+    // Consulta usando el umbral personalizado de cada producto
+    public List<Producto> obtenerProductosConStockBajo(int maxResultados) {
+        List<Producto> lista = new ArrayList<>();
+        for (Producto p : obtenerTodos()) {
+            if (p.isStockBajo()) {
+                lista.add(p);
+                if (maxResultados > 0 && lista.size() >= maxResultados) {
+                    break;
+                }
+            }
+        }
+        return lista;
+    }
+
+    // Cuenta total rápida en MongoDB con límite fijo
     public long contarBajosStock(int limiteMinimo) {
         Bson filtro = Filters.lte("cantidadDisponible", limiteMinimo);
         return getColeccion().countDocuments(filtro);
     }
-    
+
+    // Cuenta total usando el umbral personalizado de cada producto
+    public long contarProductosConStockBajo() {
+        long total = 0;
+        for (Producto p : obtenerTodos()) {
+            if (p.isStockBajo()) {
+                total++;
+            }
+        }
+        return total;
+    }
+
     // Búsqueda por coincidencia parcial o prefijo en el código
     public List<Producto> buscarPorCodigoSimilitud(String patronCodigo) {
         List<Producto> lista = new ArrayList<>();
@@ -163,9 +196,6 @@ public class ProductoDao {
             return lista;
         }
 
-        // Bson filter usando regex insensible a mayúsculas/minúsculas ("i")
-        // Utilizar "^" + patron si deseas que estrictamente EMPIECE con esos caracteres,
-        // o simplemente patron para que coincida en cualquier parte del código.
         Bson filtro = Filters.regex("codigo", "(?i)" + Pattern.quote(patronCodigo.trim()));
 
         for (Document doc : getColeccion().find(filtro)) {
@@ -176,4 +206,4 @@ public class ProductoDao {
         }
         return lista;
     }
-}    
+}
